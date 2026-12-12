@@ -13,6 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from .data import SAMPLE_RECEIPTS, synthetic_unlabeled_rows
 from .trainer import Mode, Trainer
+from .redemption_web import RedemptionWorkbench, redemption_page
 
 _PAGE = """<!DOCTYPE html>
 <html lang="zh-CN">
@@ -55,6 +56,7 @@ _PAGE = """<!DOCTYPE html>
   <button class="primary" onclick="runTrain()">跑更新</button>
   <button onclick="addPool()">混入 60 行未标注数据</button>
   <button onclick="refresh()">刷新</button>
+  <a href="/redemption" style="padding:6px 14px;border:1px solid #16a34a;border-radius:6px;background:#16a34a;color:#fff;text-decoration:none;font-size:13px">门店赠品核销工作台 →</a>
   <span id="msg"></span>
 </div>
 
@@ -136,7 +138,9 @@ def build_trainer() -> Trainer:
     return Trainer(mode=Mode.SINGLE, receipts=SAMPLE_RECEIPTS)
 
 
-def make_handler(trainer: Trainer):
+def make_handler(trainer: Trainer, workbench: "RedemptionWorkbench | None" = None):
+    workbench = workbench or RedemptionWorkbench()
+
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):  # 静默默认访问日志
             pass
@@ -149,19 +153,26 @@ def make_handler(trainer: Trainer):
             self.end_headers()
             self.wfile.write(data)
 
+        def _read_body(self) -> dict:
+            length = int(self.headers.get("Content-Length", 0))
+            return json.loads(self.rfile.read(length).decode("utf-8") or "{}")
+
         def do_GET(self):
             if self.path in ("/", "/index.html"):
                 self._send(200, _PAGE.encode("utf-8"), "text/html; charset=utf-8")
+            elif self.path in ("/redemption", "/redemption/index.html"):
+                self._send(200, redemption_page(), "text/html; charset=utf-8")
             elif self.path == "/api/state":
                 self._send(200, trainer.state())
+            elif self.path == "/api/redemption/state":
+                self._send(200, workbench.overview())
             else:
                 self._send(404, {"error": "not found"})
 
         def do_POST(self):
-            length = int(self.headers.get("Content-Length", 0))
             try:
-                body = json.loads(self.rfile.read(length).decode("utf-8") or "{}")
-            except json.JSONDecodeError:
+                body = self._read_body()
+            except (json.JSONDecodeError, ValueError):
                 self._send(400, {"error": "bad json"})
                 return
             if self.path == "/api/mode":
@@ -177,6 +188,35 @@ def make_handler(trainer: Trainer):
                 n = int(body.get("n", 60))
                 trainer.add_unlabeled(synthetic_unlabeled_rows(n))
                 self._send(200, trainer.state())
+            elif self.path == "/api/redemption/boundary":
+                self._send(200, workbench.boundary())
+            elif self.path == "/api/redemption/redeem":
+                try:
+                    result = workbench.redeem_receipt(
+                        body["receipt_id"], body.get("picks"))
+                    self._send(200, result)
+                except KeyError as exc:
+                    self._send(404, {"error": f"小票不存在: {exc}"})
+                except Exception as exc:  # 业务校验失败：422 并带逐行原因
+                    reasons = getattr(exc, "reasons", [])
+                    self._send(422, {"error": str(exc), "reasons": reasons})
+            elif self.path == "/api/redemption/auto-all":
+                self._send(200, workbench.auto_redeem_all())
+            elif self.path == "/api/redemption/return":
+                try:
+                    result = workbench.register_return(
+                        body["order_no"], body["row_id"], int(body.get("qty", 1)),
+                        body.get("reason", "赠品退回"))
+                    self._send(200, result)
+                except KeyError as exc:
+                    self._send(404, {"error": f"签领单不存在: {exc}"})
+                except Exception as exc:
+                    self._send(422, {"error": str(exc),
+                                     "reasons": getattr(exc, "reasons", [])})
+            elif self.path == "/api/redemption/trace":
+                self._send(200, workbench.trace(body))
+            elif self.path == "/api/redemption/replay":
+                self._send(200, workbench.replay(int(body.get("workers", 4))))
             else:
                 self._send(404, {"error": "not found"})
 
@@ -185,5 +225,6 @@ def make_handler(trainer: Trainer):
 
 def run_server(host: str = "127.0.0.1", port: int = 8765) -> ThreadingHTTPServer:
     trainer = build_trainer()
-    server = ThreadingHTTPServer((host, port), make_handler(trainer))
+    workbench = RedemptionWorkbench()
+    server = ThreadingHTTPServer((host, port), make_handler(trainer, workbench))
     return server

@@ -26,6 +26,10 @@ class Row:
 
     price 为 None 表示票面未标价（UNLABELED）；
     price == 0.0 表示票面实印 0 元（LABELED 赠品行），二者语义完全不同。
+
+    voided 表示该行被盖了作废章/打印了作废标记（作废项）；
+    waiver 非空表示该行是人工免单（经理授权等），虽可能实印 0 元但不是活动赠品；
+    sku 是柜员拣货时对上的实物条码/货号（场景数据可直接带好）。
     """
 
     row_id: str
@@ -35,6 +39,9 @@ class Row:
     category: str = "misc"
     is_gift: bool = False
     receipt_id: str = ""
+    voided: bool = False
+    waiver: Optional[str] = None
+    sku: Optional[str] = None
 
     @property
     def status(self) -> RowStatus:
@@ -50,7 +57,25 @@ class Row:
             "is_gift": self.is_gift,
             "receipt_id": self.receipt_id,
             "status": self.status.value,
+            "voided": self.voided,
+            "waiver": self.waiver,
+            "sku": self.sku,
         }
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "Row":
+        return cls(
+            row_id=d["row_id"],
+            name=d["name"],
+            qty=float(d["qty"]),
+            price=None if d.get("price") is None else float(d["price"]),
+            category=d.get("category", "misc"),
+            is_gift=bool(d.get("is_gift", False)),
+            receipt_id=d.get("receipt_id", ""),
+            voided=bool(d.get("voided", False)),
+            waiver=d.get("waiver"),
+            sku=d.get("sku"),
+        )
 
 
 @dataclass
@@ -58,6 +83,7 @@ class Receipt:
     receipt_id: str
     title: str
     rows: list[Row] = field(default_factory=list)
+    biz_date: str = ""
 
     def labeled_rows(self) -> list[Row]:
         return [r for r in self.rows if r.status is RowStatus.LABELED]
@@ -72,6 +98,7 @@ class Receipt:
         return {
             "receipt_id": self.receipt_id,
             "title": self.title,
+            "biz_date": self.biz_date,
             "rows": [r.to_dict() for r in self.rows],
         }
 
